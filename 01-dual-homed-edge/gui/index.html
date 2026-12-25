@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dual-homed edge</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --line: #c2c2c2; --border: rgba(11,11,11,.12);
+  --forward: #257de0; --back: #f47230; --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --line: #474747; --border: rgba(255,255,255,.12);
+    --forward: #338ced; --back: #e76624;
+  }
+}
+body { margin: 0; padding: 20px; background: var(--page); color: var(--ink);
+  font: 14px/1.45 system-ui, sans-serif; }
+h1 { font-size: 20px; margin: 0 0 2px; }
+h2 { font-size: 14px; margin: 0 0 8px; }
+p { margin: 0 0 8px; color: var(--ink-2); }
+main { display: grid; grid-template-columns: minmax(0, 720px) minmax(280px, 1fr); gap: 16px;
+  max-width: 1200px; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 14px; margin-bottom: 16px; }
+svg { display: block; width: 100%; height: auto; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+button:hover { border-color: var(--ink-2); }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.wire { stroke: var(--line); stroke-width: 2; }
+.wire.down { stroke: var(--critical); stroke-dasharray: 3 7; }
+.wire.loss { stroke: var(--warning); stroke-width: 4; stroke-dasharray: 10 5; }
+.hit { stroke: transparent; stroke-width: 22; cursor: pointer; }
+.flow { fill: none; stroke-width: 3; stroke-dasharray: 2 10; stroke-linecap: round;
+  animation: flow .8s linear infinite; pointer-events: none; }
+@keyframes flow { to { stroke-dashoffset: -12; } }
+@media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+.node rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+.node text { fill: var(--ink); text-anchor: middle; }
+.node .sub { fill: var(--ink-2); font-size: 11px; }
+.node.router { cursor: pointer; }
+.node.router:hover rect { stroke: var(--ink); }
+.label { font-size: 12px; fill: var(--ink-2); paint-order: stroke; stroke: var(--surface);
+  stroke-width: 4px; }
+.label.bad { fill: var(--ink); font-weight: 600; }
+.key { display: inline-block; width: 14px; height: 4px; vertical-align: middle; margin-right: 4px; }
+#strip { height: 40px; }
+#log { margin: 0; padding: 0; list-style: none; max-height: 190px; overflow: auto; }
+#log time { color: var(--ink-2); margin-right: 8px; font-variant-numeric: tabular-nums; }
+pre { overflow: auto; max-height: 380px; font-size: 12px; margin: 0; }
+dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 8px; }
+</style>
+</head>
+<body>
+<h1>Dual-homed edge</h1>
+<p id="summary" aria-live="polite">Connecting…</p>
+<main>
+<div>
+  <section>
+    <p><span class="key" style="background:var(--forward)"></span>client to server
+       &nbsp; <span class="key" style="background:var(--back)"></span>server to client
+       &nbsp; Click a link to break it, or a router to see its tables.</p>
+    <svg id="map" viewBox="0 0 720 650" role="img" aria-label="Network topology"></svg>
+  </section>
+</div>
+<div>
+  <section>
+    <h2>Break something</h2>
+    <div class="buttons">
+      <button data-scenario="isp1-down">Unplug ISP1</button>
+      <button data-scenario="isp1-silent">ISP1 silently drops</button>
+      <button data-scenario="edge1-down">Fail edge1</button>
+      <button data-scenario="restore">Repair everything</button>
+    </div>
+  </section>
+  <section>
+    <h2>Pings, last 60 seconds</h2>
+    <p id="loss">No data yet</p>
+    <svg id="strip" viewBox="0 0 300 40" preserveAspectRatio="none" role="img"
+         aria-label="Ping results over the last minute"></svg>
+    <p>Each bar is one ping. A tall red bar is a lost one.</p>
+  </section>
+  <section>
+    <h2>What happened</h2>
+    <ul id="log"></ul>
+  </section>
+  <section>
+    <h2 id="router-name">Router tables</h2>
+    <pre id="tables">Click a router.</pre>
+  </section>
+</div>
+</main>
+<dialog id="menu">
+  <h2 id="menu-title"></h2>
+  <form method="dialog" class="buttons">
+    <button value="down">Unplug</button>
+    <button value="loss">Drop all packets</button>
+    <button value="restore">Repair</button>
+    <button value="">Cancel</button>
+  </form>
+</dialog>
+<script>
+const NODES = {
+  client: [360, 40, "198.51.100.10"], inet: [360, 140, "AS 65100"],
+  isp1: [180, 250, "AS 65001"], isp2: [540, 250, "AS 65002"],
+  edge1: [180, 390, "AS 65010"], edge2: [540, 390, "AS 65010"],
+  core: [360, 510, "OSPF"], server: [360, 610, "203.0.113.10"],
+};
+const $ = id => document.getElementById(id);
+let links = [], selected, previous;
+
+function el(parent, tag, attrs, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  parent.appendChild(node);
+  return node;
+}
+
+const map = $("map");
+const wires = el(map, "g", {}), flows = el(map, "g", {}), labels = el(map, "g", {});
+for (const [name, [x, y, sub]] of Object.entries(NODES)) {
+  const router = !["client", "server"].includes(name);
+  const g = el(map, "g", { class: router ? "node router" : "node" });
+  el(g, "rect", { x: x - 55, y: y - 24, width: 110, height: 48, rx: 8 });
+  el(g, "text", { x, y: y - 2 }, name);
+  el(g, "text", { x, y: y + 15, class: "sub" }, sub);
+  if (router) g.onclick = () => showRouter(name);
+}
+
+async function showRouter(name) {
+  $("router-name").textContent = `Router tables: ${name}`;
+  $("tables").textContent = "Loading…";
+  $("tables").textContent = await (await fetch(`/api/router/${name}`)).text();
+}
+
+const post = (url, body) => fetch(url, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+document.querySelectorAll("[data-scenario]").forEach(button => {
+  button.onclick = () => {
+    log(`You chose "${button.textContent}"`);
+    post("/api/scenario", { name: button.dataset.scenario });
+  };
+});
+$("menu").onclose = () => {
+  const action = $("menu").returnValue;
+  if (action) {
+    log(`You chose "${action}" on ${$("menu-title").textContent}`);
+    post("/api/link", { link: selected, action });
+  }
+};
+
+function log(message) {
+  const item = document.createElement("li");
+  const time = document.createElement("time");
+  time.textContent = new Date().toLocaleTimeString();
+  item.append(time, message);
+  $("log").prepend(item);
+}
+
+function point(name) { return NODES[name]; }
+
+function drawLinks(state) {
+  wires.replaceChildren();
+  labels.replaceChildren();
+  links = state.links;
+  links.forEach((link, i) => {
+    const [x1, y1] = point(link.a), [x2, y2] = point(link.b);
+    const coords = { x1, y1, x2, y2 };
+    el(wires, "line", { ...coords, class: `wire ${link.status}` });
+    if (link.breakable) {
+      el(wires, "line", { ...coords, class: "hit" }).onclick = () => {
+        selected = i;
+        $("menu-title").textContent = `${link.a} – ${link.b}`;
+        $("menu").returnValue = "";
+        $("menu").showModal();
+      };
+    }
+    const text = linkText(link, state);
+    if (text) {
+      el(labels, "text", {
+        x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 8, "text-anchor": "middle",
+        class: text.bad ? "label bad" : "label",
+      }, text.value);
+    }
+  });
+}
+
+function linkText(link, state) {
+  const pair = `${link.a}-${link.b}`;
+  const reversed = `${link.b}-${link.a}`;
+  const parts = [];
+  let bad = link.status !== "up";
+  if (link.status === "down") parts.push("✕ unplugged");
+  if (link.status === "loss") parts.push("⚠ dropping packets");
+  const bgp = state.bgp[pair] ?? state.bgp[reversed];
+  if (pair in state.bgp || reversed in state.bgp) {
+    const up = bgp === "Established";
+    parts.push(`${pair === "edge1-edge2" ? "iBGP" : "BGP"} ${up ? "up" : "down"}`);
+    bad ||= !up;
+  }
+  if (["edge1-core", "edge2-core", "edge1-edge2"].includes(pair)) {
+    const full = state.ospf[`${link.a}:${link.a_if}`] === "Full";
+    parts.push(`OSPF ${full ? "up" : "down"}`);
+    bad ||= !full;
+  }
+  return parts.length ? { value: parts.join(" · "), bad } : null;
+}
+
+function drawFlows(state) {
+  const d = [["forward", "--forward", -7], ["back", "--back", 7]].map(([key, color, offset]) => {
+    let path = "";
+    for (const hop of state[key].hops) {
+      const link = state.links[hop.link];
+      const [x1, y1] = point(hop.from);
+      const [x2, y2] = point(hop.from === link.a ? link.b : link.a);
+      // offset by link, not by direction of travel, so the two colours never overlap
+      const [ax, ay] = point(link.a), [bx, by] = point(link.b);
+      const length = Math.hypot(bx - ax, by - ay);
+      let nx = -(by - ay) / length, ny = (bx - ax) / length;
+      if (nx < 0 || (nx === 0 && ny < 0)) { nx = -nx; ny = -ny; }
+      const ox = nx * offset, oy = ny * offset;
+      path += `M${x1 + ox} ${y1 + oy}L${x2 + ox} ${y2 + oy}`;
+    }
+    return [color, path];
+  });
+  // only redraw on change, so the animation does not restart every second
+  const signature = JSON.stringify(d);
+  if (flows.dataset.signature === signature) return;
+  flows.dataset.signature = signature;
+  flows.replaceChildren();
+  for (const [color, path] of d) el(flows, "path", { d: path, class: "flow", style: `stroke:var(${color})` });
+}
+
+function drawStrip(probes) {
+  const strip = $("strip");
+  strip.replaceChildren();
+  let lost = 0, run = 0, longest = 0;
+  for (const [age, ok] of probes) {
+    const x = 299 - age * 5;
+    const bar = el(strip, "rect", {
+      x, width: 0.8, y: ok ? 26 : 2, height: ok ? 14 : 38,
+      fill: ok ? "var(--line)" : "var(--critical)",
+    });
+    el(bar, "title", {}, `${age}s ago: ${ok ? "reply" : "lost"}`);
+    run = ok ? 0 : run + 1;
+    lost += !ok;
+    longest = Math.max(longest, run);
+  }
+  $("loss").textContent = probes.length
+    ? `${lost} of ${probes.length} lost. Longest outage about ${(longest * 0.2).toFixed(1)}s.`
+    : "No data yet";
+}
+
+function describe(state) {
+  const via = (path, names) => names.filter(n => path.hops.some(h => h.from === n)).join(", ");
+  const inbound = state.forward.complete ? via(state.forward, ["isp1", "isp2"]) : null;
+  const outbound = state.back.complete ? via(state.back, ["isp1", "isp2"]) : null;
+  return {
+    inbound: inbound ? `Traffic to the server comes in through ${inbound}` : "No route to the server",
+    outbound: outbound ? `Replies leave through ${outbound}` : "No route back to the client",
+  };
+}
+
+async function refresh() {
+  try {
+    const state = await (await fetch("/api/state")).json();
+    if (!state.running) {
+      $("summary").textContent = "The lab is not running. Start it with ./lab up 01-dual-homed-edge";
+      return;
+    }
+    drawLinks(state);
+    drawFlows(state);
+    drawStrip(state.probes);
+    const now = describe(state);
+    $("summary").textContent = `${now.inbound}. ${now.outbound}.`;
+    if (previous) {
+      for (const key of ["inbound", "outbound"]) if (now[key] !== previous[key]) log(now[key]);
+    }
+    previous = now;
+  } catch {
+    $("summary").textContent = "Lost contact with the GUI server.";
+  } finally {
+    setTimeout(refresh, 1000);
+  }
+}
+refresh();
+</script>
+</body>
+</html>
