@@ -1,0 +1,77 @@
+name: edge
+topology:
+  defaults:
+    kind: linux
+    network-mode: none   # no management NIC, so no Docker default route competing with BGP/OSPF
+  nodes:
+    inet:
+      image: quay.io/frrouting/frr:10.3.1
+      binds:
+        - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
+        - configs/inet.conf:/etc/frr/frr.conf
+      sysctls:
+        net.ipv4.ip_forward: 1
+    isp1:
+      image: quay.io/frrouting/frr:10.3.1
+      binds:
+        - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
+        - configs/isp1.conf:/etc/frr/frr.conf
+      sysctls:
+        net.ipv4.ip_forward: 1
+    isp2:
+      image: quay.io/frrouting/frr:10.3.1
+      binds:
+        - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
+        - configs/isp2.conf:/etc/frr/frr.conf
+      sysctls:
+        net.ipv4.ip_forward: 1
+    edge1:
+      image: quay.io/frrouting/frr:10.3.1
+      binds:
+        - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
+        - configs/edge1.conf:/etc/frr/frr.conf
+      sysctls:
+        net.ipv4.ip_forward: 1
+    edge2:
+      image: quay.io/frrouting/frr:10.3.1
+      binds:
+        - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
+        - configs/edge2.conf:/etc/frr/frr.conf
+      sysctls:
+        net.ipv4.ip_forward: 1
+    core:
+      image: quay.io/frrouting/frr:10.3.1
+      binds:
+        - configs/daemons:/etc/frr/daemons
+        - configs/vtysh.conf:/etc/frr/vtysh.conf
+        - configs/core.conf:/etc/frr/frr.conf
+      sysctls:
+        net.ipv4.ip_forward: 1
+    server:
+      image: nicolaka/netshoot:latest
+      cmd: sleep infinity
+      exec:
+        - ip addr add 203.0.113.10/24 dev eth1
+        - ip route add default via 203.0.113.1
+    client:
+      image: nicolaka/netshoot:latest
+      cmd: sleep infinity
+      exec:
+        - ip addr add 198.51.100.10/24 dev eth1
+        - ip route add default via 198.51.100.1
+
+  links:
+    - endpoints: ["edge1:eth1", "core:eth1"]
+    - endpoints: ["edge2:eth1", "core:eth2"]
+    - endpoints: ["edge1:eth2", "edge2:eth2"]
+    - endpoints: ["edge1:eth3", "isp1:eth1"]
+    - endpoints: ["edge2:eth3", "isp2:eth1"]
+    - endpoints: ["isp1:eth2", "inet:eth1"]
+    - endpoints: ["isp2:eth2", "inet:eth2"]
+    - endpoints: ["inet:eth3", "client:eth1"]
+    - endpoints: ["core:eth3", "server:eth1"]

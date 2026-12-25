@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Lab helper. Runs containerlab from its container, so nothing is installed on the host.
+set -euo pipefail
+export DOCKER_HOST=unix:///var/run/docker.sock
+ROOT=$(cd "$(dirname "$0")" && pwd)
+
+usage() { echo "usage: ./lab up|down|test <project-dir>  |  ./lab cli <node>  |  ./lab sh <node>"; exit 1; }
+[ $# -ge 2 ] || usage
+
+clab() {
+  docker run --rm --privileged --network host --pid host \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v /var/run/netns:/var/run/netns \
+    -v /var/lib/docker/containers:/var/lib/docker/containers \
+    -v "$ROOT:$ROOT" -w "$ROOT/${2%/}" \
+    ghcr.io/srl-labs/clab:0.83.0 containerlab "$1" -t topology.clab.yml "${@:3}"
+}
+node() { docker ps --format '{{.Names}}' | grep -E "^clab-.*-$1\$" | head -1; }
+
+case $1 in
+  up)   clab deploy "$2" ;;
+  down) clab destroy "$2" --cleanup ;;
+  test) python3 "$ROOT/${2%/}/tests/verify.py" ;;
+  cli)  docker exec -it "$(node "$2")" vtysh ;;
+  sh)   docker exec -it "$(node "$2")" sh ;;
+  *)    usage ;;
+esac
